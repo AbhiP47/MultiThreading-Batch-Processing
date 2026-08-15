@@ -22,13 +22,13 @@ public class ProductController {
         this.productServiceV2 =productServiceV2;
     }
 
-    //this endpoint for testing
+    //this endpoint is for testing
     @GetMapping("/ids")
     public ResponseEntity<List<Long>> getIds() {
         return ResponseEntity.ok(productService.getProductIds());
     }
 
-    //this endpoint for data reset
+    //this endpoint is for data reset
     @PostMapping("/reset")
     public ResponseEntity<String> resetProductRecords() {
         String response = productService.resetRecords();

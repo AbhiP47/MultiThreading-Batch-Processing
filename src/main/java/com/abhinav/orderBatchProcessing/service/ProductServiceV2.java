@@ -4,14 +4,13 @@ import com.abhinav.orderBatchProcessing.entity.Product;
 import com.abhinav.orderBatchProcessing.repository.ProductRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.stream.Collectors;
 
 @Service
@@ -22,7 +21,6 @@ public class ProductServiceV2 {
     private final ObjectMapper objectMapper;
     private final String topicName;
 
-    private final ExecutorService executorService = Executors.newFixedThreadPool(6 );
 
     public ProductServiceV2(ProductRepository repository, KafkaTemplate<String, String> kafkaTemplate,
                             ObjectMapper objectMapper, @Value("${product.discount.update.topic}") String topicName) {
@@ -52,7 +50,7 @@ public class ProductServiceV2 {
         List<CompletableFuture<Void>> futures = batches
                 .stream()
                 .map(
-                        batch -> CompletableFuture.runAsync(() -> processProductIds(batch),executorService))
+                        batch -> CompletableFuture.runAsync(() -> processProductIds(batch)))
                 .collect(Collectors.toList());
 
         //wait for all future to complete
@@ -60,7 +58,7 @@ public class ProductServiceV2 {
 
     }
 
-
+    @Async("productExecutor")
     private void processProductIds(List<Long> batch) {
         System.out.println("Processing batch " + batch + " by thread " + Thread.currentThread().getName());
         batch.forEach(this::fetchUpdateAndPublish);
