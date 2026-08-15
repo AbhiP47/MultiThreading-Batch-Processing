@@ -2,6 +2,7 @@ package com.abhinav.orderBatchProcessing.service;
 
 import com.abhinav.orderBatchProcessing.entity.Product;
 import com.abhinav.orderBatchProcessing.repository.ProductRepository;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.Async;
@@ -11,6 +12,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.stream.Collectors;
 
 @Service
@@ -20,14 +22,17 @@ public class ProductServiceV2 {
     private final KafkaTemplate<String, String> kafkaTemplate;
     private final ObjectMapper objectMapper;
     private final String topicName;
+    private final Executor productExecutor;
 
 
     public ProductServiceV2(ProductRepository repository, KafkaTemplate<String, String> kafkaTemplate,
-                            ObjectMapper objectMapper, @Value("${product.discount.update.topic}") String topicName) {
+                            ObjectMapper objectMapper, @Value("${product.discount.update.topic}") String topicName,
+                            @Qualifier("productExecutor") Executor productExecutor) {
         this.repository = repository;
         this.kafkaTemplate = kafkaTemplate;
         this.objectMapper = objectMapper;
         this.topicName = topicName;
+        this.productExecutor = productExecutor;
     }
 
 
@@ -47,48 +52,36 @@ public class ProductServiceV2 {
 
         List<List<Long>> batches = splitIntoBatches(productIds, 50);
 
-        List<CompletableFuture<Void>> futures = batches
-                .stream()
-                .map(
-                        batch -> CompletableFuture.runAsync(() -> processProductIds(batch)))
+        // Pass productExecutor explicitly to CompletableFuture
+        List<CompletableFuture<Void>> futures = batches.stream()
+                .map(batch -> CompletableFuture.runAsync(() -> processBatch(batch), productExecutor))
                 .collect(Collectors.toList());
 
-        //wait for all future to complete
+        // Block and wait until all batch futures complete
         CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
 
     }
 
-    @Async("productExecutor")
-    private void processProductIds(List<Long> batch) {
-        System.out.println("Processing batch " + batch + " by thread " + Thread.currentThread().getName());
-        batch.forEach(this::fetchUpdateAndPublish);
+    // Process each batch in bulk rather than item-by-item
+    private void processBatch(List<Long> batchIds) {
+        System.out.println("Processing batch of size " + batchIds.size() + " by thread " + Thread.currentThread().getName());
+
+        // 1. Bulk fetch
+        List<Product> products = repository.findAllById(batchIds);
+
+        // 2. Update logic
+        products.forEach(this::updateDiscountedPrice);
+
+        // 3. Bulk DB save (1 query instead of 50)
+        List<Product> updatedProducts = repository.saveAll(products);
+
+        // 4. Publish Kafka events
+        updatedProducts.forEach(this::publishProductEvent);
     }
-
-    private void fetchUpdateAndPublish(Long productId) {
-
-        //fetch product by id
-        Product product = repository.findById(productId)
-                .orElseThrow(() ->
-                        new IllegalArgumentException("Product ID does not exist in the system")
-                );
-
-        //update discount properties
-        updateDiscountedPrice(product);
-
-        //save to DB
-        repository.save(product);
-
-        //kafka events
-        publishProductEvent(product);
-    }
-
 
     private void updateDiscountedPrice(Product product) {
-
         double price = product.getPrice();
-
         int discountPercentage = (price >= 1000) ? 10 : (price > 500 ? 5 : 0);
-
         double priceAfterDiscount = price - (price * discountPercentage / 100);
 
         if (discountPercentage > 0) {
